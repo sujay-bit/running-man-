@@ -1,0 +1,1156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jungle Runner</title>
+  <style>
+    :root {
+      --bg-top: #0b3d2e;
+      --bg-mid: #145a3a;
+      --bg-bot: #1c7a4b;
+      --ground: #3b2f2f;
+      --ground-top: #6b4e2e;
+      --leaf-dark: #0e5a3a;
+      --leaf: #1a8a57;
+      --accent: #ffd166;
+      --hero: #ff6b6b;
+      --obstacle: #8d5524;
+      --sky-glow: rgba(255, 255, 255, 0.06);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      height: 100%;
+      margin: 0;
+      background: #061a14;
+      color: #f2f2f2;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+    }
+
+    .wrap {
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+      padding: 16px;
+    }
+
+    .card {
+      width: min(960px, 100%);
+      background: radial-gradient(120% 120% at 50% 0%, var(--sky-glow), transparent 60%) #0c2b22;
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 16px;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.5), inset 0 0 0 1px rgba(255,255,255,0.04);
+      overflow: hidden;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+      background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(255,255,255,0));
+    }
+    header h1 {
+      font-size: 18px;
+      margin: 0;
+      letter-spacing: 0.5px;
+    }
+    header .hint {
+      font-size: 13px;
+      opacity: 0.85;
+    }
+
+    #game {
+      width: 100%;
+      display: block;
+      background: linear-gradient(#0b3d2e, #145a3a 55%, #1c7a4b 100%);
+      aspect-ratio: 16/9;
+      image-rendering: pixelated;
+      touch-action: manipulation;
+      cursor: crosshair;
+    }
+
+    .ui {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      align-items: center;
+      padding: 12px 16px 16px 16px;
+    }
+    .score {
+      font-weight: 600;
+      letter-spacing: 0.5px;
+    }
+    .btn {
+      background: linear-gradient(180deg, #1a8a57, #0e5a3a);
+      color: white;
+      border: 0;
+      padding: 10px 14px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-weight: 600;
+      letter-spacing: 0.4px;
+      box-shadow: 0 6px 16px rgba(0,0,0,0.3), inset 0 0 0 1px rgba(255,255,255,0.12);
+    }
+    .btn:active { transform: translateY(1px); }
+
+    .footer {
+      padding: 10px 16px 16px;
+      font-size: 12px;
+      opacity: 0.8;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <header>
+        <h1>Jungle Runner</h1>
+        <div class="hint">Press Space/Up or tap to jump</div>
+      </header>
+
+      <canvas id="game" width="960" height="540" aria-label="Jungle Runner game canvas"></canvas>
+
+      <div class="ui">
+        <div class="score">Score: <span id="score">0</span></div>
+        <button class="btn" id="restart">Restart</button>
+      </div>
+      <div class="footer">Avoid eagle, cobra, and tiger. Collect coins to increase your score.</div>
+    </div>
+  </div>
+
+  <script>
+    // Utility math helpers
+    const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+    const randRange = (min, max) => Math.random() * (max - min) + min;
+
+    // Game constants
+    const BASE_WIDTH = 960;
+    const BASE_HEIGHT = 540;
+    const GROUND_HEIGHT = 100; // visual ground thickness
+    const GRAVITY = 2000; // px/s^2
+    const JUMP_VELOCITY = 700; // px/s
+    const SCROLL_SPEED_START = 350; // px/s
+    const SCROLL_SPEED_MAX = 700; // px/s
+    const DIFFICULTY_RAMP = 0.00018; // per ms
+    const ENTITY_MIN_GAP = 420;
+    const ENTITY_MAX_GAP = 720;
+    const COIN_MIN_GAP = 280;
+    const COIN_MAX_GAP = 520;
+    const DAY_LENGTH_MS = 24000; // full day-night cycle duration
+
+    // Canvas setup
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const restartBtn = document.getElementById('restart');
+
+    // World state
+    const state = {
+      running: true,
+      time: 0,
+      lastTime: 0,
+      score: 0,
+      scrollSpeed: SCROLL_SPEED_START,
+      groundY: BASE_HEIGHT - GROUND_HEIGHT,
+    wasOnGround: true,
+    };
+
+    // Hero
+    const hero = {
+      x: 140,
+      y: 0, // will be set to ground
+      width: 42,
+      height: 54,
+      vy: 0,
+      onGround: true,
+      anim: 0,
+    };
+
+    // Parallax layers (values are speed multiplier and draw func)
+    const layers = [
+      { speed: 0.15, draw: drawMountains },
+      { speed: 0.5,  draw: drawMidTrees },
+      { speed: 0.75, draw: drawFrontBushes },
+      { speed: 0.25, draw: drawBackCanopy },
+    ];
+
+    // Entities and collectibles
+    const entities = [];
+    const coins = [];
+    const dustParticles = [];
+
+    // Responsive sizing with maintained aspect ratio via CSS aspect-ratio.
+    function resizeCanvasToCSS() {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    // Drawing helpers
+    function mix(a, b, t) { return a + (b - a) * t; }
+    function mixColor(c1, c2, t) {
+      const r = Math.round(mix(c1[0], c2[0], t));
+      const g = Math.round(mix(c1[1], c2[1], t));
+      const b = Math.round(mix(c1[2], c2[2], t));
+      return `rgb(${r}, ${g}, ${b})`;
+    }
+
+    function drawBackgroundGradient() {
+      // Day-night phase 0..1
+      const phase = (state.time % DAY_LENGTH_MS) / DAY_LENGTH_MS;
+      // night at phase ~0, day at phase ~0.5
+      const nightTop = [11, 61, 46];    // #0b3d2e
+      const nightMid = [20, 90, 58];    // #145a3a
+      const nightBot = [28, 122, 75];   // #1c7a4b
+      const dayTop   = [135, 206, 235]; // #87ceeb
+      const dayMid   = [112, 194, 163]; // #70c2a3
+      const dayBot   = [63, 163, 106];  // #3fa36a
+
+      // Smooth day-night blend using cosine for softer transitions
+      const dayAmount = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
+      const top = mixColor(nightTop, dayTop, dayAmount);
+      const mid = mixColor(nightMid, dayMid, dayAmount);
+      const bot = mixColor(nightBot, dayBot, dayAmount);
+
+      const g = ctx.createLinearGradient(0, 0, 0, canvas.height);
+      g.addColorStop(0, top);
+      g.addColorStop(0.55, mid);
+      g.addColorStop(1, bot);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Sun and moon
+      const cx = canvas.width * 0.5;
+      const cy = canvas.height * 0.18;
+      const radius = Math.min(canvas.width, canvas.height) * 0.04;
+      const angle = phase * Math.PI * 2; // 0..2π
+      const sunX = cx + Math.cos(angle) * (canvas.width * 0.35);
+      const sunY = cy + Math.sin(angle) * (canvas.height * 0.18);
+      const moonX = cx + Math.cos(angle + Math.PI) * (canvas.width * 0.35);
+      const moonY = cy + Math.sin(angle + Math.PI) * (canvas.height * 0.18);
+
+      // Sun brightness follows dayAmount
+      ctx.fillStyle = `rgba(255, 214, 102, ${0.6 + 0.4 * dayAmount})`;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, radius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Moon shows when night dominates
+      const moonAlpha = 1 - dayAmount;
+      ctx.fillStyle = `rgba(245, 247, 251, ${0.5 + 0.4 * moonAlpha})`;
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, radius * 0.9, 0, Math.PI * 2);
+      ctx.fill();
+      // Crescent shadow
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.beginPath();
+      ctx.arc(moonX + radius * 0.3, moonY - radius * 0.1, radius * 0.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+
+      // Stars at night
+      if (dayAmount < 0.4) {
+        const seed = Math.floor(state.time / 4000);
+        ctx.fillStyle = 'rgba(255,255,255,0.7)';
+        for (let i = 0; i < 60; i++) {
+          const sx = (i * 97 + seed * 53) % canvas.width;
+          const sy = (i * 71 + seed * 89) % (canvas.height * 0.5);
+          const s = (i % 3) + 1;
+          ctx.globalAlpha = 0.5 + 0.5 * Math.sin((state.time + i * 120) / 1200);
+          ctx.fillRect(sx, sy, s * 0.8, s * 0.8);
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      // Clouds by day
+      if (dayAmount > 0.35) {
+        const cloudY = canvas.height * 0.18;
+        const speed = 0.02;
+        const drift = (state.time * speed) % (canvas.width + 300);
+        for (let i = 0; i < 4; i++) {
+          const cx2 = (i * 300) - drift;
+          drawCloud(cx2, cloudY + (i % 2 ? 10 : -8));
+        }
+      }
+    }
+
+    function drawCloud(x, y) {
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.beginPath();
+      ctx.ellipse(x + 40, y + 8, 40, 18, 0, 0, Math.PI * 2);
+      ctx.ellipse(x + 70, y + 4, 28, 16, 0, 0, Math.PI * 2);
+      ctx.ellipse(x + 10, y + 10, 30, 14, 0, 0, Math.PI * 2);
+      ctx.ellipse(x + 52, y + 14, 36, 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Distant mountain silhouettes behind the canopy
+    function drawMountains(scrollX) {
+      const baseY = state.groundY - 160;
+      const nearBaseY = state.groundY - 120;
+      // Far range
+      ctx.fillStyle = '#0a2a24';
+      ctx.beginPath();
+      let offset = -((scrollX * 0.15) % 420);
+      ctx.moveTo(offset - 100, baseY + 60);
+      for (let i = 0; i < 6; i++) {
+        const peakX = offset + i * 220 + 80;
+        const peakY = baseY - (i % 2 ? 40 : 20);
+        ctx.lineTo(peakX - 80, baseY + 60);
+        ctx.lineTo(peakX, peakY);
+        ctx.lineTo(peakX + 80, baseY + 60);
+      }
+      ctx.lineTo(canvas.width + 120, canvas.height);
+      ctx.lineTo(-120, canvas.height);
+      ctx.closePath();
+      ctx.fill();
+
+      // Near range
+      ctx.fillStyle = '#0d3a30';
+      ctx.beginPath();
+      offset = -((scrollX * 0.22) % 360);
+      ctx.moveTo(offset - 100, nearBaseY + 80);
+      for (let i = 0; i < 7; i++) {
+        const peakX = offset + i * 180 + 70;
+        const peakY = nearBaseY - (i % 2 ? 28 : 10);
+        ctx.lineTo(peakX - 70, nearBaseY + 80);
+        ctx.lineTo(peakX, peakY);
+        ctx.lineTo(peakX + 70, nearBaseY + 80);
+      }
+      ctx.lineTo(canvas.width + 120, canvas.height);
+      ctx.lineTo(-120, canvas.height);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    function drawGround(scrollX) {
+      const groundTop = state.groundY;
+      // dirt body
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ground').trim();
+      ctx.fillRect(0, groundTop, canvas.width, canvas.height - groundTop);
+      // grassy top with repeating bumps
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ground-top').trim();
+      const bumpW = 40, bumpH = 8;
+      for (let x = -((scrollX * 0.8) % bumpW); x < canvas.width; x += bumpW) {
+        ctx.beginPath();
+        ctx.moveTo(x, groundTop);
+        ctx.quadraticCurveTo(x + bumpW / 2, groundTop - bumpH, x + bumpW, groundTop);
+        ctx.lineTo(x + bumpW, groundTop + 10);
+        ctx.lineTo(x, groundTop + 10);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    function drawBackCanopy(scrollX) {
+      const leaf = getComputedStyle(document.documentElement).getPropertyValue('--leaf-dark').trim();
+      ctx.fillStyle = leaf;
+      const w = 120, h = 34;
+      for (let x = -((scrollX * 0.25) % w); x < canvas.width; x += w) {
+        ctx.beginPath();
+        ctx.ellipse(x + w / 2, 120, w, h, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawMidTrees(scrollX) {
+      // Wind sway stronger at night
+      const phase = (state.time % DAY_LENGTH_MS) / DAY_LENGTH_MS;
+      const dayAmount = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
+      const windAmp = 0.5 + (1 - dayAmount) * 2.0; // 0.5 day → 2.5 night
+      const wind = Math.sin(state.time / 900) * windAmp;
+
+      const trunkColor = '#2c2a28';
+      const branchColor = '#3a372f';
+      const leafColor = getComputedStyle(document.documentElement).getPropertyValue('--leaf').trim();
+
+      for (let x = -((scrollX * 0.5) % 220); x < canvas.width + 220; x += 220) {
+        const baseX = x + 80;
+        const baseY = state.groundY;
+        const trunkH = 210;
+        const trunkW = 18;
+        // trunk
+        ctx.fillStyle = trunkColor;
+        ctx.fillRect(baseX, baseY - trunkH, trunkW, trunkH);
+
+        // branches (left/right) with sway
+        ctx.strokeStyle = branchColor;
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        for (let i = 0; i < 3; i++) {
+          const by = baseY - 60 - i * 40;
+          const len = 60 + i * 8;
+          const sway = wind * (1 + i * 0.3);
+          // left branch
+          ctx.beginPath();
+          ctx.moveTo(baseX + trunkW / 2, by);
+          ctx.quadraticCurveTo(baseX - 10, by - 6, baseX - len * 0.6 + sway, by - 10);
+          ctx.stroke();
+          // right branch
+          ctx.beginPath();
+          ctx.moveTo(baseX + trunkW / 2, by - 8);
+          ctx.quadraticCurveTo(baseX + 30, by - 12, baseX + len * 0.6 + sway, by - 16);
+          ctx.stroke();
+
+          // leaf clusters at branch tips
+          ctx.fillStyle = leafColor;
+          // left cluster
+          ctx.beginPath();
+          ctx.ellipse(baseX - len * 0.6 + sway, by - 12, 34, 16, 0, 0, Math.PI * 2);
+          ctx.ellipse(baseX - len * 0.6 + sway - 16, by - 8, 22, 12, 0, 0, Math.PI * 2);
+          ctx.ellipse(baseX - len * 0.6 + sway + 14, by - 6, 20, 10, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // right cluster
+          ctx.beginPath();
+          ctx.ellipse(baseX + len * 0.6 + sway, by - 18, 36, 16, 0, 0, Math.PI * 2);
+          ctx.ellipse(baseX + len * 0.6 + sway - 18, by - 14, 24, 12, 0, 0, Math.PI * 2);
+          ctx.ellipse(baseX + len * 0.6 + sway + 12, by - 10, 20, 10, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    function drawFrontBushes(scrollX) {
+      const leaf = getComputedStyle(document.documentElement).getPropertyValue('--leaf').trim();
+      ctx.fillStyle = leaf;
+      for (let x = -((scrollX * 0.75) % 120); x < canvas.width + 120; x += 120) {
+        ctx.beginPath();
+        ctx.ellipse(x + 20, state.groundY - 12, 24, 12, 0, 0, Math.PI * 2);
+        ctx.ellipse(x + 50, state.groundY - 16, 28, 14, 0, 0, Math.PI * 2);
+        ctx.ellipse(x + 80, state.groundY - 12, 24, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawHero() {
+      // Animated runner with head, hair, ears, eyes, arms, hands, legs
+      const t = state.time / 260;
+      const runPhase = hero.onGround ? 1 : 0.4;
+      const swing = Math.sin(t * 6) * runPhase;
+      const bob = hero.onGround ? Math.sin(t * 6) * 2 : -3;
+      const x = hero.x;
+      const y = hero.y + bob;
+
+      // shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      const shadowStretch = clamp(1 - (state.groundY - y - hero.height) / 140, 0.4, 1);
+      ctx.beginPath();
+      ctx.ellipse(x + hero.width / 2, state.groundY + 6, 20 * shadowStretch, 6 * shadowStretch, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // torso (slightly wider for better proportions)
+      const torsoW = 26;
+      const torsoH = hero.height - 22;
+      const torsoX = x + (hero.width - torsoW) / 2;
+      const torsoY = y + 6;
+      // shirt
+      ctx.fillStyle = '#2f6fed';
+      roundRect(torsoX, torsoY, torsoW, torsoH, 6);
+      ctx.fill();
+      // shirt shading
+      ctx.fillStyle = 'rgba(0,0,0,0.08)';
+      roundRect(torsoX + 2, torsoY + 2, torsoW - 4, (torsoH - 4) * 0.55, 6);
+      ctx.fill();
+
+      // pants (waistband + upper pants area)
+      const pantsColor = '#2f3b87';
+      ctx.fillStyle = pantsColor;
+      roundRect(torsoX, torsoY + torsoH - 12, torsoW, 12, 6);
+      ctx.fill();
+
+      // neck
+      ctx.fillStyle = '#ffd7ba';
+      roundRect(torsoX + torsoW/2 - 4, torsoY - 6, 8, 8, 3);
+      ctx.fill();
+
+      // head with more facial details
+      const headCX = x + hero.width / 2;
+      const headCY = torsoY - 12;
+      const headR = 10;
+      // ears
+      ctx.beginPath();
+      ctx.arc(headCX - headR - 2, headCY + 1, 3, 0, Math.PI * 2);
+      ctx.arc(headCX + headR + 2, headCY + 1, 3, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffcfb0';
+      ctx.fill();
+      // head circle
+      ctx.beginPath();
+      ctx.arc(headCX, headCY, headR, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffd7ba';
+      ctx.fill();
+      // hair
+      ctx.fillStyle = '#2b2b2b';
+      ctx.beginPath();
+      ctx.arc(headCX, headCY - 6, headR + 2, Math.PI * 1.1, Math.PI * 2.1);
+      ctx.fill();
+      // eyes
+      ctx.fillStyle = '#1b1b1b';
+      ctx.beginPath();
+      ctx.arc(headCX - 3, headCY - 1, 1.6, 0, Math.PI * 2);
+      ctx.arc(headCX + 3, headCY - 1, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+      // nose
+      ctx.fillStyle = '#e1a38a';
+      ctx.beginPath();
+      ctx.arc(headCX, headCY + 2, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+      // mouth
+      ctx.strokeStyle = '#a56b5a';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(headCX - 2, headCY + 5);
+      ctx.quadraticCurveTo(headCX, headCY + 6.5, headCX + 2, headCY + 5);
+      ctx.stroke();
+
+      // arms with simple swing, hands as circles (short sleeves)
+      const shoulderY = torsoY + 10;
+      const shoulderL = torsoX + 4;
+      const shoulderR = torsoX + torsoW - 4;
+      const upperLen = 15;
+      const lowerLen = 13;
+      const handR = 3.2;
+      // draw short sleeves caps
+      ctx.strokeStyle = '#2f6fed';
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(shoulderL, shoulderY);
+      ctx.lineTo(shoulderL - 1, shoulderY + 0.5);
+      ctx.moveTo(shoulderR, shoulderY);
+      ctx.lineTo(shoulderR + 1, shoulderY + 0.5);
+      ctx.stroke();
+      drawLimb(shoulderL, shoulderY, -0.7 + swing * 0.6, upperLen, -0.2 + swing * 0.4, lowerLen, handR);
+      drawLimb(shoulderR, shoulderY, 0.7 + -swing * 0.6, upperLen, 0.2 + -swing * 0.4, lowerLen, handR);
+
+      // legs with shoes (pants color)
+      const hipY = torsoY + torsoH - 4;
+      const hipL = torsoX + 7;
+      const hipR = torsoX + torsoW - 7;
+      const thighLen = 17;
+      const calfLen = 17;
+      drawLeg(hipL, hipY, 0.8 + -swing * 0.7, thighLen, 0.4 + -swing * 0.6, calfLen, pantsColor);
+      drawLeg(hipR, hipY, 2.3 + swing * 0.7, thighLen, 2.8 + swing * 0.6, calfLen, pantsColor);
+      // shoes with sole highlight
+      ctx.fillStyle = '#222';
+      ctx.beginPath();
+      ctx.ellipse(x + hero.width - 6, y + hero.height - 4, 7, 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#444';
+      ctx.beginPath();
+      ctx.ellipse(x + 10, y + hero.height - 4, 7, 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function roundRect(x, y, w, h, r) {
+      const rr = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.arcTo(x + w, y, x + w, y + h, rr);
+      ctx.arcTo(x + w, y + h, x, y + h, rr);
+      ctx.arcTo(x, y + h, x, y, rr);
+      ctx.arcTo(x, y, x + w, y, rr);
+      ctx.closePath();
+    }
+
+    function drawLimb(x0, y0, a1, l1, a2, l2, handRadius) {
+      // upper arm
+      const x1 = x0 + Math.cos(a1) * l1;
+      const y1 = y0 + Math.sin(a1) * l1;
+      ctx.strokeStyle = '#ffd7ba';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+      // lower arm
+      const x2 = x1 + Math.cos(a2) * l2;
+      const y2 = y1 + Math.sin(a2) * l2;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      // hand
+      ctx.fillStyle = '#ffd7ba';
+      ctx.beginPath();
+      ctx.arc(x2, y2, handRadius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawLeg(x0, y0, a1, l1, a2, l2, color = '#2e2e2e') {
+      // upper leg
+      const x1 = x0 + Math.cos(a1) * l1;
+      const y1 = y0 + Math.sin(a1) * l1;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+      // lower leg
+      const x2 = x1 + Math.cos(a2) * l2;
+      const y2 = y1 + Math.sin(a2) * l2;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      // shoe
+      ctx.fillStyle = '#111';
+      ctx.beginPath();
+      ctx.ellipse(x2 + 4, y2 + 2, 5, 2.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function spawnEntity(forceX) {
+      // spawn bird, snake (cobra), or tiger
+      const r = Math.random();
+      const type = r < 0.5 ? 'bird' : (r < 0.8 ? 'snake' : 'tiger');
+      const x = forceX ?? (canvas.width + randRange(0, 60));
+      if (type === 'bird') {
+        const width = 36;
+        const height = 20;
+        const baseY = state.groundY - randRange(140, 240);
+        const flapSpeed = randRange(2, 4);
+        const amp = randRange(8, 16);
+        entities.push({ type, x, y: baseY, width, height, baseY, flapSpeed, amp, passed: false });
+      } else if (type === 'snake') {
+        // snake on ground
+        const width = 86; // slightly compact body to improve spacing
+        const height = 22;
+        const y = state.groundY - height + 2;
+        const wiggle = randRange(8, 14);
+        entities.push({ type, x, y, width, height, wiggle, passed: false });
+      } else {
+        // tiger on ground
+        const width = 70;
+        const height = 38;
+        const y = state.groundY - height;
+        const stride = randRange(0.8, 1.2);
+        // Ensure minimum spacing from last ground predator
+        const last = entities[entities.length - 1];
+        const minGap = 260; // extra space between tiger and cobra
+        const adjustedX = last && (last.type === 'tiger' || last.type === 'snake') && x - last.x < minGap ? last.x + minGap : x;
+        entities.push({ type, x: adjustedX, y, width, height, stride, passed: false });
+      }
+    }
+
+    function spawnCoin(forceX) {
+      const x = forceX ?? (canvas.width + randRange(0, 60));
+      // Spawn coins within lower, reachable jump arc
+      const y = state.groundY - randRange(60, 120);
+      const spin = Math.random() * Math.PI * 2;
+      coins.push({ x, y, r: 10, spin });
+    }
+
+    function drawEntities() {
+      for (const e of entities) {
+        if (e.type === 'bird') {
+          // Eagle: white head/tail, brown body/wings, yellow beak and visible legs
+          const wing = Math.sin(state.time / (180 / e.flapSpeed)) * 10;
+          const y = e.baseY + Math.sin(state.time / 260) * e.amp;
+          // body
+          ctx.fillStyle = '#6b4a2f';
+          roundRect(e.x, y - e.height / 2, e.width, e.height + 6, 6);
+          ctx.fill();
+          // wings (brown), flapping
+          ctx.fillStyle = '#5a3d27';
+          ctx.beginPath();
+          ctx.ellipse(e.x + e.width * 0.28, y, 14, 9 + wing * 0.5, 0, 0, Math.PI * 2);
+          ctx.ellipse(e.x + e.width * 0.72, y, 14, 9 - wing * 0.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // head (white) with eye
+          ctx.fillStyle = '#f5f7fb';
+          ctx.beginPath();
+          ctx.arc(e.x - 7, y - 2, 7, 0, Math.PI * 2);
+          ctx.fill();
+          // eye
+          ctx.fillStyle = '#111';
+          ctx.beginPath();
+          ctx.arc(e.x - 9, y - 3, 1.2, 0, Math.PI * 2);
+          ctx.fill();
+          // open beak (yellow)
+          ctx.fillStyle = '#efc24d';
+          ctx.beginPath();
+          ctx.moveTo(e.x - 1, y - 2);
+          ctx.lineTo(e.x + 8, y - 4);
+          ctx.lineTo(e.x - 1, y + 0);
+          ctx.closePath();
+          ctx.fill();
+          // tail (white)
+          ctx.fillStyle = '#f5f7fb';
+          ctx.beginPath();
+          ctx.moveTo(e.x + e.width + 2, y - 2);
+          ctx.lineTo(e.x + e.width + 10, y);
+          ctx.lineTo(e.x + e.width + 2, y + 2);
+          ctx.closePath();
+          ctx.fill();
+          // legs/talons (yellow)
+          ctx.strokeStyle = '#efc24d';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          const legY = y + 6;
+          ctx.moveTo(e.x + e.width * 0.35, legY);
+          ctx.lineTo(e.x + e.width * 0.35, legY + 8);
+          ctx.moveTo(e.x + e.width * 0.65, legY);
+          ctx.lineTo(e.x + e.width * 0.65, legY + 8);
+          // talon toes
+          ctx.moveTo(e.x + e.width * 0.35, legY + 8);
+          ctx.lineTo(e.x + e.width * 0.35 + 4, legY + 10);
+          ctx.moveTo(e.x + e.width * 0.35, legY + 8);
+          ctx.lineTo(e.x + e.width * 0.35 - 4, legY + 10);
+          ctx.moveTo(e.x + e.width * 0.65, legY + 8);
+          ctx.lineTo(e.x + e.width * 0.65 + 4, legY + 10);
+          ctx.moveTo(e.x + e.width * 0.65, legY + 8);
+          ctx.lineTo(e.x + e.width * 0.65 - 4, legY + 10);
+          ctx.stroke();
+        } else if (e.type === 'snake') {
+          // Cobra facing left: brown scales, raised hood, visible teeth
+          const baseY = e.y;
+          const bodyColor = '#7a4b28';
+          const hoodColor = '#5d3a20';
+          // body
+          ctx.strokeStyle = bodyColor;
+          ctx.lineWidth = 8;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          for (let i = 0; i <= e.width; i += 4) {
+            const sx = e.x + i;
+            const sy = baseY - Math.sin((i + state.time * 0.38) / 9) * (e.wiggle);
+            if (i === 0) ctx.moveTo(sx, sy);
+            else ctx.lineTo(sx, sy);
+          }
+          ctx.stroke();
+          // head/hood positioned to the LEFT side
+          const headX = e.x + 10;
+          const headY = baseY - 16;
+          // hood (wider oval behind head)
+          ctx.fillStyle = hoodColor;
+          ctx.beginPath();
+          ctx.ellipse(headX, headY, 14, 18, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // head
+          ctx.fillStyle = bodyColor;
+          ctx.beginPath();
+          ctx.arc(headX - 6, headY + 2, 8, 0, Math.PI * 2);
+          ctx.fill();
+          // eye (facing left)
+          ctx.fillStyle = '#111';
+          ctx.beginPath();
+          ctx.arc(headX - 8, headY + 1, 1.6, 0, Math.PI * 2);
+          ctx.fill();
+          // open mouth with teeth
+          ctx.fillStyle = '#2f2014';
+          ctx.beginPath();
+          ctx.ellipse(headX - 13, headY + 4, 7, 4, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // teeth (triangles)
+          ctx.fillStyle = '#f5f5f5';
+          for (let i = -1; i <= 1; i++) {
+            ctx.beginPath();
+            ctx.moveTo(headX - 10 - 3, headY + 3 + i * 3);
+            ctx.lineTo(headX - 10 - 1, headY + 3 + i * 3 + 3);
+            ctx.lineTo(headX - 10 - 5, headY + 3 + i * 3 + 3);
+            ctx.closePath();
+            ctx.fill();
+          }
+          // forked tongue pointing left
+          ctx.strokeStyle = '#b33939';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(headX - 14, headY + 3);
+          const tY = headY + 3 + Math.sin(state.time / 90) * 3;
+          ctx.lineTo(headX - 24, tY);
+          ctx.moveTo(headX - 24, tY);
+          ctx.lineTo(headX - 28, tY - 2);
+          ctx.moveTo(headX - 24, tY);
+          ctx.lineTo(headX - 28, tY + 2);
+          ctx.stroke();
+        } else if (e.type === 'tiger') {
+          // Tiger: improved proportions, stripes, paws with claws, detailed roaring head
+          const bodyY = e.y;
+          // body (longer and slightly lower height for feline shape)
+          ctx.fillStyle = '#d9791f';
+          roundRect(e.x, bodyY + 8, e.width + 6, e.height - 14, 12);
+          ctx.fill();
+          // stripes (more, thinner)
+          ctx.strokeStyle = '#2b2b2b';
+          ctx.lineWidth = 2.5;
+          for (let i = 0; i < 7; i++) {
+            const sx = e.x + 8 + i * 10;
+            ctx.beginPath();
+            ctx.moveTo(sx, bodyY + 12);
+            ctx.lineTo(sx + 6, bodyY + 22);
+            ctx.stroke();
+          }
+          // head base (wider), with cheek padding
+          ctx.fillStyle = '#d9791f';
+          roundRect(e.x - 22, bodyY + 6, 26, 20, 7);
+          ctx.fill();
+          // cheek pads
+          ctx.fillStyle = '#eaa155';
+          ctx.beginPath();
+          ctx.ellipse(e.x - 18, bodyY + 16, 5, 4, 0, 0, Math.PI * 2);
+          ctx.ellipse(e.x - 6, bodyY + 16, 5, 4, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // ears (two)
+          ctx.fillStyle = '#2b2b2b';
+          ctx.beginPath();
+          ctx.arc(e.x - 18, bodyY + 8, 4, 0, Math.PI * 2);
+          ctx.arc(e.x - 6, bodyY + 8, 4, 0, Math.PI * 2);
+          ctx.fill();
+          // eyes
+          ctx.fillStyle = '#111';
+          ctx.beginPath();
+          ctx.arc(e.x - 17, bodyY + 14, 1.6, 0, Math.PI * 2);
+          ctx.arc(e.x - 7, bodyY + 14, 1.6, 0, Math.PI * 2);
+          ctx.fill();
+          // roaring mouth: opens wider as tiger nears hero
+          const distToHero = Math.max(0, (e.x - hero.x));
+          const nearFactor = 1 - Math.min(distToHero / 220, 1);
+          const roar = 0.5 + 0.5 * Math.sin(state.time / 120);
+          const mouthOpen = 5 + 7 * (nearFactor * 0.7 + roar * 0.3);
+          // mouth cavity and upper jaw
+          ctx.fillStyle = '#2f2014';
+          ctx.beginPath();
+          ctx.ellipse(e.x - 12, bodyY + 20, 9, mouthOpen, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // tongue
+          ctx.fillStyle = '#b33939';
+          ctx.beginPath();
+          ctx.ellipse(e.x - 12, bodyY + 20 + mouthOpen * 0.2, 4, Math.max(2, mouthOpen * 0.5), 0, 0, Math.PI * 2);
+          ctx.fill();
+          // teeth (upper and lower fangs + small teeth)
+          ctx.fillStyle = '#f5f5f5';
+          // large fangs
+          ctx.beginPath();
+          ctx.moveTo(e.x - 15, bodyY + 18);
+          ctx.lineTo(e.x - 16, bodyY + 22);
+          ctx.lineTo(e.x - 14, bodyY + 22);
+          ctx.closePath();
+          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(e.x - 9, bodyY + 18);
+          ctx.lineTo(e.x - 10, bodyY + 22);
+          ctx.lineTo(e.x - 8, bodyY + 22);
+          ctx.closePath();
+          ctx.fill();
+          // small teeth
+          for (let i = -1; i <= 1; i++) {
+            ctx.beginPath();
+            ctx.moveTo(e.x - 12 + i * 3, bodyY + 18);
+            ctx.lineTo(e.x - 13 + i * 3, bodyY + 20);
+            ctx.lineTo(e.x - 11 + i * 3, bodyY + 20);
+            ctx.closePath();
+            ctx.fill();
+          }
+          // whiskers
+          ctx.strokeStyle = '#f5f5f5';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(e.x - 18, bodyY + 18);
+          ctx.lineTo(e.x - 24, bodyY + 17);
+          ctx.moveTo(e.x - 18, bodyY + 19);
+          ctx.lineTo(e.x - 24, bodyY + 20);
+          ctx.moveTo(e.x - 6, bodyY + 18);
+          ctx.lineTo(e.x, bodyY + 17);
+          ctx.moveTo(e.x - 6, bodyY + 19);
+          ctx.lineTo(e.x, bodyY + 20);
+          ctx.stroke();
+          // legs and paws (with claws)
+          const t = state.time / (120 / e.stride);
+          const swing = Math.sin(t);
+          ctx.strokeStyle = '#d9791f';
+          ctx.lineWidth = 6;
+          ctx.lineCap = 'round';
+          // front legs
+          ctx.beginPath();
+          ctx.moveTo(e.x + 8, bodyY + e.height - 8);
+          ctx.lineTo(e.x + 8 + swing * 6, bodyY + e.height);
+          ctx.moveTo(e.x + 20, bodyY + e.height - 8);
+          ctx.lineTo(e.x + 20 - swing * 6, bodyY + e.height);
+          // rear legs
+          ctx.moveTo(e.x + e.width - 18, bodyY + e.height - 8);
+          ctx.lineTo(e.x + e.width - 18 - swing * 6, bodyY + e.height);
+          ctx.moveTo(e.x + e.width - 6, bodyY + e.height - 8);
+          ctx.lineTo(e.x + e.width - 6 + swing * 6, bodyY + e.height);
+          ctx.stroke();
+          // paws with claws (small strokes)
+          ctx.strokeStyle = '#f5f5f5';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          const pawY = bodyY + e.height + 1;
+          ctx.moveTo(e.x + 8 + swing * 6, pawY);
+          ctx.lineTo(e.x + 8 + swing * 6 + 3, pawY + 2);
+          ctx.moveTo(e.x + 20 - swing * 6, pawY);
+          ctx.lineTo(e.x + 20 - swing * 6 + 3, pawY + 2);
+          ctx.moveTo(e.x + e.width - 18 - swing * 6, pawY);
+          ctx.lineTo(e.x + e.width - 18 - swing * 6 + 3, pawY + 2);
+          ctx.moveTo(e.x + e.width - 6 + swing * 6, pawY);
+          ctx.lineTo(e.x + e.width - 6 + swing * 6 + 3, pawY + 2);
+          ctx.stroke();
+          // tail
+          ctx.strokeStyle = '#d9791f';
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.moveTo(e.x + e.width - 4, bodyY + 12);
+          ctx.quadraticCurveTo(e.x + e.width + 12, bodyY, e.x + e.width + 16, bodyY + 8);
+          ctx.stroke();
+        }
+      }
+    }
+
+    function aabbIntersect(ax, ay, aw, ah, bx, by, bw, bh) {
+      return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+    }
+
+    function resetGame() {
+      state.running = true;
+      state.time = 0;
+      state.lastTime = performance.now();
+      state.score = 0;
+      state.scrollSpeed = SCROLL_SPEED_START;
+      entities.length = 0;
+      coins.length = 0;
+      hero.y = state.groundY - hero.height;
+      hero.vy = 0;
+      hero.onGround = true;
+      // Preload some entities
+      let x = canvas.width + 200;
+      for (let i = 0; i < 4; i++) {
+        spawnEntity(x);
+        x += randRange(ENTITY_MIN_GAP, ENTITY_MAX_GAP);
+      }
+      // Preload coins
+      let cx = canvas.width + 160;
+      for (let i = 0; i < 6; i++) {
+        spawnCoin(cx);
+        cx += randRange(COIN_MIN_GAP, COIN_MAX_GAP);
+      }
+    }
+
+    function endGame() {
+      state.running = false;
+      draw();
+      // overlay
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = 'white';
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 32px system-ui, -apple-system, Segoe UI, Roboto';
+      ctx.fillText('Game Over', canvas.width / 2, canvas.height / 2 - 10);
+      ctx.font = '16px system-ui, -apple-system, Segoe UI, Roboto';
+      ctx.fillText('Press R or click Restart', canvas.width / 2, canvas.height / 2 + 20);
+    }
+
+    function jump() {
+      if (!state.running) return;
+      if (hero.onGround) {
+        hero.vy = -JUMP_VELOCITY;
+        hero.onGround = false;
+      }
+    }
+
+    // Input handlers
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+        e.preventDefault();
+        jump();
+      } else if (e.code === 'KeyR') {
+        resetGame();
+      }
+    });
+    canvas.addEventListener('pointerdown', jump);
+    restartBtn.addEventListener('click', resetGame);
+
+    // Main loop
+    function update(dt) {
+      // difficulty ramp
+      state.scrollSpeed = clamp(
+        state.scrollSpeed + dt * DIFFICULTY_RAMP * (SCROLL_SPEED_MAX - SCROLL_SPEED_START),
+        SCROLL_SPEED_START,
+        SCROLL_SPEED_MAX
+      );
+
+      // hero physics
+      hero.vy += GRAVITY * (dt / 1000);
+      hero.y += hero.vy * (dt / 1000);
+      if (hero.y + hero.height >= state.groundY) {
+        hero.y = state.groundY - hero.height;
+        hero.vy = 0;
+        hero.onGround = true;
+      } else {
+        hero.onGround = false;
+      }
+
+      // spawn dust when landing
+      if (!state.wasOnGround && hero.onGround) {
+        for (let i = 0; i < 10; i++) {
+          dustParticles.push({
+            x: hero.x + hero.width / 2 + randRange(-6, 6),
+            y: state.groundY - 2,
+            vx: randRange(-60, 60),
+            vy: randRange(-140, -60),
+            life: 600,
+            age: 0,
+          });
+        }
+      }
+      state.wasOnGround = hero.onGround;
+
+      // move and recycle entities
+      for (const e of entities) {
+        e.x -= state.scrollSpeed * (dt / 1000);
+      }
+      // move coins
+      for (const c of coins) {
+        c.x -= state.scrollSpeed * (dt / 1000);
+        c.spin += dt / 300;
+      }
+      // update dust
+      for (let i = dustParticles.length - 1; i >= 0; i--) {
+        const p = dustParticles[i];
+        p.age += dt;
+        p.x += p.vx * (dt / 1000);
+        p.y += p.vy * (dt / 1000);
+        p.vy += 400 * (dt / 1000);
+        if (p.age > p.life) dustParticles.splice(i, 1);
+      }
+      // scoring and cleanup
+      for (const e of entities) {
+        if (!e.passed && e.x + e.width < hero.x) {
+          e.passed = true;
+          state.score += 1;
+          scoreEl.textContent = state.score.toString();
+        }
+      }
+      while (entities.length && entities[0].x + entities[0].width < -80) {
+        entities.shift();
+      }
+      while (coins.length && coins[0].x + coins[0].r < -40) {
+        coins.shift();
+      }
+      // spawn new entities
+      const last = entities[entities.length - 1];
+      if (!last || last.x < canvas.width - randRange(ENTITY_MIN_GAP, ENTITY_MAX_GAP)) {
+        spawnEntity();
+      }
+      // spawn coins interleaved
+      const lastCoin = coins[coins.length - 1];
+      if (!lastCoin || lastCoin.x < canvas.width - randRange(COIN_MIN_GAP, COIN_MAX_GAP)) {
+        spawnCoin();
+      }
+
+      // collisions
+      const heroBox = { x: hero.x + 6, y: hero.y + 8, w: hero.width - 12, h: hero.height - 10 };
+      for (const e of entities) {
+        let ebox;
+        if (e.type === 'bird') {
+          const y = e.baseY + Math.sin(state.time / 260) * e.amp;
+          ebox = { x: e.x, y: y - e.height / 2, w: e.width, h: e.height };
+        } else {
+          ebox = { x: e.x, y: e.y - 6, w: e.width, h: e.height };
+        }
+        if (aabbIntersect(heroBox.x, heroBox.y, heroBox.w, heroBox.h, ebox.x, ebox.y, ebox.w, ebox.h)) {
+          endGame();
+          return;
+        }
+      }
+      // collect coins
+      for (let i = coins.length - 1; i >= 0; i--) {
+        const c = coins[i];
+        const heroCenterX = hero.x + hero.width / 2;
+        const heroCenterY = hero.y + hero.height / 2;
+        const dx = heroCenterX - c.x;
+        const dy = heroCenterY - c.y;
+        // Slightly larger pickup radius for smoother collection
+        const pickupR = c.r + 20;
+        if (dx * dx + dy * dy < pickupR * pickupR) {
+          coins.splice(i, 1);
+          state.score += 5; // coin bonus
+          scoreEl.textContent = state.score.toString();
+        }
+      }
+    }
+
+    function draw() {
+      // scrolling base value used by parallax layers
+      const scrollX = state.time * (state.scrollSpeed / 1000);
+      drawBackgroundGradient();
+      for (const layer of layers) layer.draw(scrollX * layer.speed);
+      drawGround(scrollX);
+      drawEntities();
+      // draw coins
+      // draw coins
+      for (const c of coins) {
+        const t = (Math.sin(c.spin) + 1) / 2; // 0..1
+        const rX = 10 * (0.4 + 0.6 * t); // ellipse width anim
+        const rY = 10;
+        // coin glow
+        ctx.fillStyle = 'rgba(255, 209, 102, 0.25)';
+        ctx.beginPath();
+        ctx.ellipse(c.x, c.y, rX + 6, rY + 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // coin body
+        ctx.fillStyle = '#f1c40f';
+        ctx.beginPath();
+        ctx.ellipse(c.x, c.y, rX, rY, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // coin inner ring
+        ctx.strokeStyle = '#fff2a6';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(c.x, c.y, rX * 0.7, rY * 0.7, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      // dust particles
+      for (const p of dustParticles) {
+        const alpha = 1 - p.age / p.life;
+        ctx.fillStyle = `rgba(200, 180, 150, ${alpha * 0.6})`;
+        ctx.beginPath();
+        ctx.ellipse(p.x, p.y, 3, 2, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      drawHero();
+
+      // HUD (score in corner) with stronger contrast
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      roundRect(10, 10, 140, 42, 10);
+      ctx.fill();
+      ctx.fillStyle = 'white';
+      ctx.font = '600 22px system-ui, -apple-system, Segoe UI, Roboto';
+      ctx.textAlign = 'left';
+      ctx.fillText(`Score: ${state.score}`, 18, 40);
+    }
+
+    function loop(now) {
+      if (!state.lastTime) state.lastTime = now;
+      const dt = clamp(now - state.lastTime, 0, 100);
+      state.lastTime = now;
+      if (state.running) {
+        state.time += dt;
+        update(dt);
+      }
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    // Resize handling
+    const ro = new ResizeObserver(() => resizeCanvasToCSS());
+    ro.observe(canvas);
+    window.addEventListener('orientationchange', resizeCanvasToCSS);
+
+    // Initialize
+    resizeCanvasToCSS();
+    resetGame();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
+
+
